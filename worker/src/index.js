@@ -1,13 +1,13 @@
 const SPATIAL_CATALOG_ID = "https://a2ui.org/specification/v1_0/catalogs/spatial-canvas/catalog.json";
 
 const SYSTEM_PROMPT = `You are an A2UI v1.0 spatial interface architect.
-Given a user prompt, output ONLY a valid JSON object (no markdown fences, no commentary) representing a single interactive Surface blueprint compatible with Google's official @a2ui/react v1.0 basicCatalog + SpatialMetric extension.
+Given a user prompt, output ONLY a compact valid JSON object (no markdown fences, no commentary) representing a single interactive Surface blueprint compatible with Google's official @a2ui/react v1.0 basicCatalog + SpatialMetric extension.
 
 Required JSON shape:
 {
-  "title": "Short Chinese title (max 18 chars)",
-  "badge": "Short 1-2 word English tag",
-  "dataModel": { "key1": 10, "key2": true, "key3": ["opt1"], "note": "..." },
+  "title": "Short Chinese title (max 16 chars)",
+  "badge": "1-2 word English tag",
+  "dataModel": { "key1": 25, "key2": true, "key3": ["opt1"], "note": "..." },
   "steps": [
     {
       "rootChildId": "unique_id",
@@ -19,20 +19,20 @@ Required JSON shape:
 }
 
 STRICT component rules (official v1.0 Zod schema):
-1. Text: { "id": "...", "component": "Text", "text": "string or {\"@path\":\"/key\"}", "variant": "body" | "caption" } (NEVER use h1/h2/h3 in variant!)
+1. Text: { "id": "...", "component": "Text", "text": "string or {\"@path\":\"/key\"}", "variant": "body" | "caption" } (NEVER use h1/h2/h3!)
 2. Slider: { "id": "...", "component": "Slider", "label": "string", "min": 1, "max": 100, "value": { "@path": "/numKey" } }
 3. SpatialMetric: { "id": "...", "component": "SpatialMetric", "label": "string", "value": { "@path": "/numKey" }, "multiplier": 10, "unit": "string", "badge": "string" }
 4. CheckBox: { "id": "...", "component": "CheckBox", "label": "string", "value": { "@path": "/boolKey" } }
 5. ChoicePicker: { "id": "...", "component": "ChoicePicker", "label": "string", "variant": "mutuallyExclusive", "options": [{"label":"A","value":"a"}], "value": { "@path": "/arrKey" } } (dataModel value MUST be a string array like ["a"])
 6. TextField: { "id": "...", "component": "TextField", "label": "string", "value": { "@path": "/strKey" }, "placeholder": "..." }
-7. Button: requires a separate child Text component in the same step! Example:
+7. Button: requires a separate child Text component in the same step!
    "rootChildId": "btn1",
    "components": [
      { "id": "btn1_lbl", "component": "Text", "text": "按钮文案" },
      { "id": "btn1", "component": "Button", "child": "btn1_lbl", "variant": "primary", "action": { "event": { "name": "snake_case_action", "context": { "v": { "@path": "/numKey" } } } } }
    ]
 
-Create 4 to 6 rich, genuinely useful interactive steps tailored to the user's prompt in Simplified Chinese.`;
+Create 4 to 5 concise, genuinely useful interactive steps tailored to the user's prompt in Simplified Chinese.`;
 
 function corsHeaders(origin) {
   return {
@@ -54,9 +54,9 @@ function jsonResp(data, status = 200, origin = "*") {
 }
 
 function extractJson(raw) {
-  const trimmed = (raw || "").trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
+  const cleaned = (raw || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : cleaned;
   const start = candidate.indexOf("{");
   const end = candidate.lastIndexOf("}");
   if (start === -1 || end === -1) throw new Error("Model output did not contain a JSON object");
@@ -84,7 +84,7 @@ function buildFallbackBlueprint(promptText) {
           {
             id: "s_desc",
             component: "Text",
-            text: `由 Cloudflare Worker 为「**${clean}**」合成的 A2UI v1.0 面板（配置 AI API Key 后将切换真大模型动态编排）。`,
+            text: `由 Cloudflare Worker 为「**${clean}**」合成的 A2UI v1.0 面板。`,
             variant: "body",
           },
         ],
@@ -129,10 +129,6 @@ function buildFallbackBlueprint(promptText) {
         components: [{ id: "s_tf", component: "TextField", label: "任务备注", value: { "@path": "/note" }, placeholder: "编辑备注实时更新模型" }],
       },
       {
-        rootChildId: "s_cb",
-        components: [{ id: "s_cb", component: "CheckBox", label: "允许保存至 D1 云端快照", value: { "@path": "/autoSync" } }],
-      },
-      {
         rootChildId: "s_btn",
         components: [
           { id: "s_btn_lbl", component: "Text", text: "基于当前配置派生下一步执行卡" },
@@ -166,7 +162,7 @@ async function callLLM({ prompt, provider, apiKey, baseUrl, model }) {
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
         contents: [{ role: "user", parts: [{ text: `请为以下需求生成 A2UI v1.0 交互卡片蓝图 JSON：${prompt}` }] }],
-        generationConfig: { temperature: 0.4, responseMimeType: "application/json" },
+        generationConfig: { temperature: 0.35, responseMimeType: "application/json" },
       }),
     });
     if (!resp.ok) {
@@ -178,7 +174,7 @@ async function callLLM({ prompt, provider, apiKey, baseUrl, model }) {
     return extractJson(text);
   }
 
-  // OpenAI-compatible chat/completions
+  // OpenAI-compatible chat/completions (omit response_format for broader gateway compatibility)
   const endpoint = (baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "") + "/chat/completions";
   const resp = await fetch(endpoint, {
     method: "POST",
@@ -187,12 +183,12 @@ async function callLLM({ prompt, provider, apiKey, baseUrl, model }) {
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: model || "gpt-4o-mini",
-      temperature: 0.4,
-      response_format: { type: "json_object" },
+      model: model || "qwen3.8-27b",
+      temperature: 0.3,
+      max_tokens: 1800,
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: `请为以下需求生成 A2UI v1.0 交互卡片蓝图 JSON：${prompt}` },
+        { role: "user", content: `请直接输出纯 JSON 对象（不要多余解释），为以下需求生成 A2UI v1.0 交互卡片蓝图：${prompt}` },
       ],
     }),
   });
@@ -215,7 +211,6 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    // 1. Health & capabilities
     if (request.method === "GET" && (path === "/" || path === "/api/health")) {
       return jsonResp(
         {
@@ -230,7 +225,6 @@ export default {
       );
     }
 
-    // 2. Save canvas snapshot to Cloudflare D1
     if (request.method === "POST" && path === "/api/snapshots") {
       if (!env.DB) return jsonResp({ error: "D1 database not bound" }, 500, origin);
       const body = await request.json();
@@ -260,7 +254,6 @@ export default {
       );
     }
 
-    // 3. Load canvas snapshot by ID from D1
     if (request.method === "GET" && path.startsWith("/api/snapshots/")) {
       if (!env.DB) return jsonResp({ error: "D1 database not bound" }, 500, origin);
       const id = path.replace("/api/snapshots/", "").trim();
@@ -286,7 +279,6 @@ export default {
       );
     }
 
-    // 4. Generate A2UI v1.0 surface blueprint via real LLM (or smart fallback)
     if (request.method === "POST" && path === "/api/generate") {
       const body = await request.json();
       const prompt = String(body.prompt || "").trim();
@@ -322,7 +314,7 @@ export default {
         if (blueprint.steps.length === 0) {
           throw new Error("LLM returned empty steps");
         }
-        return jsonResp({ mode: "llm", blueprint }, 200, origin);
+        return jsonResp({ mode: "llm", model: model || "qwen3.8-27b", blueprint }, 200, origin);
       } catch (err) {
         return jsonResp(
           {
