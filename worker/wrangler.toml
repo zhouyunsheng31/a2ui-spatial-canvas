@@ -1,0 +1,8 @@
+name = "a2ui-canvas-api"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "a2ui-canvas-db"
+database_id = "510ba9e2-5a26-4be0-bb9b-33cfd5306223"
