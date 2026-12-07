@@ -178,6 +178,7 @@ export default function App() {
   const [snapshotId, setSnapshotId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('share'));
   const snapshotIdRef = useRef<string | null>(snapshotId);
   const autosaveReadyRef = useRef(false);
+  const userInteractedRef = useRef(false);
 
   const [llmProvider, setLlmProvider] = useState<'gemini' | 'openai'>('gemini');
   const [llmApiKey, setLlmApiKey] = useState('');
@@ -1071,6 +1072,10 @@ export default function App() {
     writeDraft({ ...payload, snapshotId: snapshotIdRef.current });
 
     const isUpdate = Boolean(snapshotIdRef.current);
+    // 陌生访客只落本地草稿，不创建服务端快照，避免垃圾数据
+    if (!isUpdate && !userInteractedRef.current) {
+      return { id: null, shareUrl: null, localOnly: true } as any;
+    }
     const endpoint = isUpdate
       ? `${API_BASE}/api/snapshots/${encodeURIComponent(snapshotIdRef.current as string)}`
       : `${API_BASE}/api/snapshots`;
@@ -1111,6 +1116,19 @@ export default function App() {
       setSavingSnapshot(false);
     }
   };
+
+  // 用户真正操作过画布后，才允许自动创建服务端快照
+  useEffect(() => {
+    const mark = () => {
+      userInteractedRef.current = true;
+    };
+    window.addEventListener('pointerdown', mark, { once: true });
+    window.addEventListener('keydown', mark, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', mark);
+      window.removeEventListener('keydown', mark);
+    };
+  }, []);
 
   // 防抖自动保存：卡片位置、数据模型或连线变化后 2 秒落库
   useEffect(() => {
