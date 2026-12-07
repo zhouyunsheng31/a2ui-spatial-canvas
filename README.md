@@ -46,3 +46,10 @@ npx wrangler secret put LLM_BASE_URL   # 仅 OpenAI 兼容中转需要
 在 GitHub 仓库 `Settings -> Secrets and variables -> Actions` 中配置：
 - `CLOUDFLARE_API_TOKEN`
 - `CLOUDFLARE_ACCOUNT_ID`（`c7a2b43363c210fbc0001afa68a0f6e3`）
+
+## Persistence
+
+- 画布编辑后 2 秒自动保存（防抖），同一快照后续更新走 `PUT /api/snapshots/:id`
+- `localStorage` 草稿兜底，刷新或断网后自动恢复
+- 保存成功后地址栏同步 `?share=<id>`，可直接分享
+- 只有用户实际操作过画布才会创建服务端快照，避免访客产生垃圾数据
