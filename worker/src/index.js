@@ -37,8 +37,8 @@ Create 4 to 5 concise, genuinely useful interactive steps tailored to the user's
 function corsHeaders(origin) {
   return {
     "Access-Control-Allow-Origin": origin || "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Owner-Token",
     "Access-Control-Max-Age": "86400",
   };
 }
@@ -234,24 +234,88 @@ export default {
         surfaces: body.surfaces || [],
         edges: body.edges || [],
       });
-      const createdAt = new Date().toISOString();
+      const now = new Date().toISOString();
+      const owner = request.headers.get("X-Owner-Token") || null;
 
       await env.DB.prepare(
-        "INSERT INTO canvas_snapshots (id, title, payload_json, created_at) VALUES (?1, ?2, ?3, ?4)"
+        `INSERT INTO canvas_snapshots (id, title, payload_json, created_at, updated_at, owner_token, rev)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5, 1)`
       )
-        .bind(id, title, payloadJson, createdAt)
+        .bind(id, title, payloadJson, now, owner)
         .run();
 
       return jsonResp(
         {
           id,
           title,
-          createdAt,
+          createdAt: now,
+          updatedAt: now,
+          rev: 1,
           shareUrl: `https://a2ui-infinite-canvas.pages.dev/?share=${id}`,
         },
         201,
         origin
       );
+    }
+
+    if (request.method === "PUT" && path.startsWith("/api/snapshots/")) {
+      if (!env.DB) return jsonResp({ error: "D1 database not bound" }, 500, origin);
+      const id = path.replace("/api/snapshots/", "").trim();
+      if (!id) return jsonResp({ error: "Missing snapshot id" }, 400, origin);
+
+      const body = await request.json();
+      const title = String(body.title || "Lumina 空间画布快照").slice(0, 80);
+      const payloadJson = JSON.stringify({
+        surfaces: body.surfaces || [],
+        edges: body.edges || [],
+      });
+      const now = new Date().toISOString();
+
+      const existing = await env.DB.prepare(
+        "SELECT id FROM canvas_snapshots WHERE id = ?1"
+      )
+        .bind(id)
+        .first();
+      if (!existing) return jsonResp({ error: "Snapshot not found" }, 404, origin);
+
+      await env.DB.prepare(
+        "UPDATE canvas_snapshots SET title = ?2, payload_json = ?3, updated_at = ?4, rev = rev + 1 WHERE id = ?1"
+      )
+        .bind(id, title, payloadJson, now)
+        .run();
+
+      const row = await env.DB.prepare(
+        "SELECT id, title, created_at, updated_at, rev FROM canvas_snapshots WHERE id = ?1"
+      )
+        .bind(id)
+        .first();
+
+      return jsonResp(
+        {
+          id: row.id,
+          title: row.title,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+          rev: row.rev,
+          shareUrl: `https://a2ui-infinite-canvas.pages.dev/?share=${id}`,
+        },
+        200,
+        origin
+      );
+    }
+
+    if (request.method === "GET" && path === "/api/snapshots") {
+      if (!env.DB) return jsonResp({ error: "D1 database not bound" }, 500, origin);
+      const owner = url.searchParams.get("owner");
+      if (!owner) return jsonResp({ error: "Missing owner" }, 400, origin);
+
+      const rows = await env.DB.prepare(
+        "SELECT id, title, created_at, updated_at, rev FROM canvas_snapshots WHERE owner_token = ?1 ORDER BY updated_at DESC LIMIT 50"
+      )
+        .bind(owner)
+        .all();
+
+      return jsonResp({ items: rows.results || [] }, 200, origin);
     }
 
     if (request.method === "GET" && path.startsWith("/api/snapshots/")) {

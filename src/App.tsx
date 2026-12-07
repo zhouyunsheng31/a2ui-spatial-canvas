@@ -30,6 +30,51 @@ import {
 
 const API_BASE = 'https://a2ui-canvas-api.zhouyunsheng31.workers.dev';
 
+const AUTOSAVE_DELAY_MS = 2000;
+const DRAFT_KEY = 'lumina:canvas:draft:v1';
+const OWNER_KEY = 'lumina:canvas:owner:v1';
+
+function getOwnerToken(): string {
+  try {
+    let token = localStorage.getItem(OWNER_KEY);
+    if (!token) {
+      token = crypto.randomUUID();
+      localStorage.setItem(OWNER_KEY, token);
+    }
+    return token;
+  } catch {
+    return 'anonymous';
+  }
+}
+
+function readDraft(): any | null {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(payload: any) {
+  try {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(payload));
+  } catch {
+    // 配额不足时静默降级，不打断编辑
+  }
+}
+
+function syncSnapshotUrl(id: string) {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('share') === id) return;
+    url.searchParams.set('share', id);
+    window.history.replaceState(null, '', url.toString());
+  } catch {
+    // ignore
+  }
+}
+
 type CameraMode = 'IDLE' | 'PRE_FOCUS' | 'STREAM_FOLLOW' | 'PANORAMIC' | 'USER_OVERRIDE';
 
 interface SurfaceMeta {
@@ -128,6 +173,11 @@ export default function App() {
   const [savingSnapshot, setSavingSnapshot] = useState(false);
   const [shareUrlModal, setShareUrlModal] = useState<string | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
+
+  // 持久化：当前快照 id 与自动保存就绪标记
+  const [snapshotId, setSnapshotId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('share'));
+  const snapshotIdRef = useRef<string | null>(snapshotId);
+  const autosaveReadyRef = useRef(false);
 
   const [llmProvider, setLlmProvider] = useState<'gemini' | 'openai'>('gemini');
   const [llmApiKey, setLlmApiKey] = useState('');
@@ -777,12 +827,38 @@ export default function App() {
             setEdges(savedEdges);
             await sleep(220);
             fitSurfaceCluster(undefined, `已从 D1 还原分享快照 (${shareId})`);
+            snapshotIdRef.current = shareId;
+            setSnapshotId(shareId);
             showToast(`已从 Cloudflare D1 还原画布快照 #${shareId}`);
             return;
           }
         } catch {
           showToast('读取分享快照失败，已载入默认中枢面板');
         }
+      }
+
+      // 没有分享参数时，优先恢复本地草稿，避免刷新丢画布
+      const draft = readDraft();
+      const draftSurfaces = draft?.surfaces || [];
+      if (draftSurfaces.length > 0) {
+        for (const item of draftSurfaces) {
+          if (item?.blueprint) {
+            await streamSurfaceRef.current(item.blueprint, {
+              coords: { x: item.x ?? 0, y: item.y ?? 0 },
+              instant: true,
+            });
+          }
+        }
+        edgesRef.current = draft?.edges || [];
+        setEdges(edgesRef.current);
+        if (draft?.snapshotId) {
+          snapshotIdRef.current = draft.snapshotId;
+          setSnapshotId(draft.snapshotId);
+        }
+        await sleep(220);
+        fitSurfaceCluster(undefined, '已恢复本地草稿');
+        showToast('已恢复上次未保存的画布');
+        return;
       }
 
       await streamSurfaceRef.current(buildWelcomeBlueprint(), { coords: { x: -196, y: -190 } });
@@ -961,45 +1037,73 @@ export default function App() {
     setGenerating(false);
   };
 
+  const buildSnapshotPayload = useCallback(() => {
+    const surfacesPayload = Object.values(surfaceMetaRef.current).map((m) => {
+      const liveModel = processor.model.surfacesMap.get(m.id)?.dataModel;
+      let snapshotData = m.blueprint.dataModel;
+      try {
+        const liveRaw = liveModel?.get('/');
+        if (liveRaw && typeof liveRaw === 'object') {
+          snapshotData = JSON.parse(JSON.stringify(liveRaw));
+        }
+      } catch {
+        // keep blueprint dataModel
+      }
+      return {
+        id: m.id,
+        x: m.x,
+        y: m.y,
+        blueprint: {
+          ...m.blueprint,
+          dataModel: snapshotData,
+        },
+      };
+    });
+    return {
+      title: `Lumina 画布 (${surfacesPayload.length} 张卡片)`,
+      surfaces: surfacesPayload,
+      edges: edgesRef.current,
+    };
+  }, [processor]);
+
+  const persistSnapshot = useCallback(async (opts?: { silent?: boolean }) => {
+    const payload = buildSnapshotPayload();
+    writeDraft({ ...payload, snapshotId: snapshotIdRef.current });
+
+    const isUpdate = Boolean(snapshotIdRef.current);
+    const endpoint = isUpdate
+      ? `${API_BASE}/api/snapshots/${encodeURIComponent(snapshotIdRef.current as string)}`
+      : `${API_BASE}/api/snapshots`;
+
+    const resp = await fetch(endpoint, {
+      method: isUpdate ? 'PUT' : 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Owner-Token': getOwnerToken(),
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+
+    if (!isUpdate) {
+      snapshotIdRef.current = data.id;
+      setSnapshotId(data.id);
+    }
+    syncSnapshotUrl(data.id);
+
+    if (!opts?.silent) {
+      setShareUrlModal(data.shareUrl);
+      setCopiedShare(false);
+    }
+    return data;
+  }, [buildSnapshotPayload]);
+
   const handleSaveD1Snapshot = async () => {
     if (savingSnapshot) return;
     setSavingSnapshot(true);
     try {
-      const surfacesPayload = Object.values(surfaceMetaRef.current).map((m) => {
-        const liveModel = processor.model.surfacesMap.get(m.id)?.dataModel;
-        let snapshotData = m.blueprint.dataModel;
-        try {
-          const liveRaw = liveModel?.get('/');
-          if (liveRaw && typeof liveRaw === 'object') {
-            snapshotData = JSON.parse(JSON.stringify(liveRaw));
-          }
-        } catch {
-          // keep blueprint dataModel
-        }
-        return {
-          id: m.id,
-          x: m.x,
-          y: m.y,
-          blueprint: {
-            ...m.blueprint,
-            dataModel: snapshotData,
-          },
-        };
-      });
-
-      const resp = await fetch(`${API_BASE}/api/snapshots`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: `Lumina 画布 (${surfacesPayload.length} 张卡片)`,
-          surfaces: surfacesPayload,
-          edges: edgesRef.current,
-        }),
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data = await resp.json();
-      setShareUrlModal(data.shareUrl);
-      setCopiedShare(false);
+      const data = await persistSnapshot();
       showToast(`已持久化到 Cloudflare D1（快照 #${data.id}）`);
     } catch (err: any) {
       showToast(`保存快照失败：${err?.message || '请检查网络'}`);
@@ -1007,6 +1111,20 @@ export default function App() {
       setSavingSnapshot(false);
     }
   };
+
+  // 防抖自动保存：卡片位置、数据模型或连线变化后 2 秒落库
+  useEffect(() => {
+    if (!autosaveReadyRef.current) {
+      autosaveReadyRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      persistSnapshot({ silent: true }).catch((err) => {
+        showToast(`自动保存失败：${err?.message || '请检查网络'}`);
+      });
+    }, AUTOSAVE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [surfaceMetaMap, edges, surfaceModels, persistSnapshot]);
 
   const copyShareUrl = async () => {
     if (!shareUrlModal) return;
